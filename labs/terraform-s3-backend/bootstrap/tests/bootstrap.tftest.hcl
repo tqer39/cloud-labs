@@ -63,6 +63,26 @@ run "kms_bucket_defaults_to_lab_key" {
   }
 }
 
+run "kms_bucket_settings_can_be_changed" {
+  variables {
+    kms_bucket_sse_algorithm = "AES256"
+    kms_bucket_versioning    = "Suspended"
+  }
+
+  assert {
+    condition = alltrue([
+      for r in aws_s3_bucket_server_side_encryption_configuration.kms.rule :
+      !r.bucket_key_enabled && alltrue([for d in r.apply_server_side_encryption_by_default : d.sse_algorithm == "AES256" && d.kms_master_key_id != aws_kms_key.state.arn])
+    ])
+    error_message = "SSE-S3 に変えたのに、KMS キーか Bucket Key の設定が残っている"
+  }
+
+  assert {
+    condition     = { for kind, v in aws_s3_bucket_versioning.state : kind => v.versioning_configuration[0].status } == { plain = "Enabled", kms = "Suspended" }
+    error_message = "バージョニングの変更が kms バケットだけに効いていない"
+  }
+}
+
 run "rejects_bad_account_id" {
   command = plan
   variables {

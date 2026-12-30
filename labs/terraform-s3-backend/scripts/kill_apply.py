@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """問い 4-3: apply を自分の子として起動し、ロックができた後に強制終了する。
 
-子の PID は、親が wait するまで使い回されない。Popen は poll / wait するまで子を回収しないので、
-止める相手は必ず、このスクリプトが起動した terraform になる。
+子の PID は、親が回収（wait）するまで使い回されない。回収するのは Popen の poll / wait だけで、
+kill / send_signal は送る直前に poll し、もう終わっていれば何も送らない。どれもこのスレッドからだけ呼ぶ。
+そのため、シグナルを送る相手は、このスクリプトが起動した子だけになる。
 """
 
 import argparse

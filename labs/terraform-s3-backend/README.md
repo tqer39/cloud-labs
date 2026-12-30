@@ -11,6 +11,7 @@ S3 backend の暗号化、ロック、state の置き場所を、**予想して�
 | [4](#問い-4-ロック) | 強制終了と同時実行で、ロックはどうなるか。安全な外し方は何か |
 | [5](#問い-5-state-用バケット自体の-state) | state 用バケット自体の state を、どこに置くか |
 | [6](#問い-6-バケット名の組み立て方) | アカウント専用の名前空間の名前は、どの書き方なら作れるか |
+| [7](#問い-7-設定を変えて-apply-し直す) | 設定を 1 つずつ変えて apply し直すと、今ある state はどうなるか |
 
 ## 構成
 
@@ -39,16 +40,17 @@ S3 backend の暗号化、ロック、state の置き場所を、**予想して�
 
 2026-12-30 に、公式の料金（[S3](https://aws.amazon.com/s3/pricing/)、[KMS](https://aws.amazon.com/kms/pricing/)、東京リージョン、税別）で計算しました。S3 と KMS の無料枠は引いていません。
 
-| 項目 | 単価 | 1 回通す（鍵は 3 時間） | 消し忘れた 1 か月 |
+| 項目 | 単価 | 1 回通す（鍵は 5 時間） | 消し忘れた 1 か月 |
 | --- | --- | --- | --- |
-| KMS キー 1 個 | 1 USD / 月（時間割り） | 0.0041 USD | 1.00 USD |
-| KMS の要求 | 0.03 USD / 1 万回 | 200 回で 0.0006 USD | 0 USD |
-| S3 の PUT・LIST など | 0.0047 USD / 1,000 回 | 500 回で 0.0024 USD | 0 USD |
-| S3 の GET・HEAD など | 0.0037 USD / 1 万回 | 1,000 回で 0.0004 USD | 0 USD |
+| KMS キー 1 個 | 1 USD / 月（時間割り） | 0.0068 USD | 1.00 USD |
+| KMS の要求 | 0.03 USD / 1 万回 | 300 回で 0.0009 USD | 0 USD |
+| S3 の PUT・LIST など | 0.0047 USD / 1,000 回 | 800 回で 0.0038 USD | 0 USD |
+| S3 の GET・HEAD など | 0.0037 USD / 1 万回 | 1,600 回で 0.0006 USD | 0 USD |
 | S3 の保存 | 0.025 USD / GB・月 | 1 MB 未満で、ほぼ 0 USD | 1 MB 未満で、ほぼ 0 USD |
 | **合計** | | **約 0.01 USD** | **約 1 USD** |
 
-- 要求の回数は、多めに置いた見積もりです。
+- 要求の回数は、多めに置いた見積もりです。問い 7 と、コンソールで画面を見る分も入れています。
+- 問い 7 で増えるのは、鍵を置く時間と要求だけです。新しい資源は作りません。
 - 削除待ちの KMS キーに、月額はかかりません。削除を取り消すと、待っていた間の分もかかります。
 - `ExpiresOn` タグは目印です。期限が来ても自動では消えません。
 
@@ -449,7 +451,250 @@ terraform output -json bucket | jq -r '"bucket = \"\(.name)\""'
 | `bucket_prefix` に使える最大の文字数 | |
 | 本体の書き方（data から組み立てて `bucket` に書く）を選ぶ理由 | |
 
-全部終わったら、`unset TF_VAR_naming_case` と `cd ../bootstrap` を実行します。
+全部終わったら、`unset TF_VAR_naming_case` と `cd ../workload` を実行します。
+
+## 問い 7: 設定を変えて apply し直す
+
+問い 2 では、条件ごとに別の state を作って比べました。ここでは、**同じ state（`changes/terraform.tfstate`）を使い続け**、設定を 1 つだけ変えて前後を比べます。
+使うのは `kms` バケットだけで、新しいバケットや鍵は作りません。
+
+| 回 | 変えるもの | 変える場所 | 元の値 → 変えた値 |
+| --- | --- | --- | --- |
+| [7-1](#7-1-backend-の-encrypt) | `encrypt` | backend | なし → `true` |
+| [7-2](#7-2-バケットの既定の暗号化) | 既定の暗号化 | バケット | SSE-KMS → SSE-S3 |
+| [7-3](#7-3-bucket-key) | Bucket Key | バケット | 有効 → 無効 |
+| [7-4](#7-4-バージョニング) | バージョニング | バケット | 有効 → 停止（Suspended） |
+| [7-5](#7-5-ロックなしの同時実行) | `use_lockfile` | backend | `true` → `false` |
+
+`kms_key_id` の有無は問い 2 で比べたので、省きます。組み合わせも試しません。
+
+**1 回ごとに元へ戻し、戻ったことを確かめてから次へ進みます。** 途中でやめても、そのまま[片付け](#片付け)に進めます。
+
+### 先に予想する
+
+| 問い | 選択肢 | 予想と理由 | 実際 |
+| --- | --- | --- | --- |
+| 7-A. backend に `encrypt = true` を足した。すでにある state の暗号化は、いつ変わるか | ア. `init` し直したとき / イ. 次の `apply`（差分がなくても） / ウ. 差分のある `apply` で state が書き直されたとき / エ. もう変わらない | | |
+| 7-B. バージョニングを停止して、state を 2 回書き直した。版の一覧はどうなるか | ア. 前の版が消え、最新だけになる / イ. 前の版が残り、2 個増える / ウ. 前の版が残り、1 個だけ増える / エ. 書き込みがエラーになる | | |
+| 7-C. ロックなしで、A の apply 中に B も apply した。B が先に終わる。最後の state はどうなるか | ア. A がエラーになり、B の結果が残る / イ. A も B も成功し、両方の結果が残る / ウ. A も B も成功し、A の結果だけが残る / エ. A も B も成功し、B の結果だけが残る | | |
+
+### 基準の state を作る
+
+問い 5 で `bootstrap/` の state をバケットへ移した場合は、手元に戻してから始めます。`workload/` で実行します。
+
+```sh
+terraform init -reconfigure \
+  -backend-config=cases/changes.s3.tfbackend \
+  -backend-config=local/kms.s3.tfbackend
+terraform apply
+```
+
+毎回使う観察のコマンドを、関数にしておきます。
+
+```sh
+export STATE=changes/terraform.tfstate
+
+show_object() {
+  aws s3api head-object --bucket "$KMS_BUCKET" --key "$STATE" \
+    --query '{SSE: ServerSideEncryption, KmsKey: SSEKMSKeyId, BucketKey: BucketKeyEnabled, Version: VersionId}'
+}
+show_versions() {
+  aws s3api list-object-versions --bucket "$KMS_BUCKET" --prefix "$STATE" \
+    --query 'Versions[?Key==`changes/terraform.tfstate`].[LastModified, VersionId, IsLatest]' --output text
+}
+show_bucket() {
+  aws s3api get-bucket-encryption --bucket "$KMS_BUCKET"
+  aws s3api get-bucket-versioning --bucket "$KMS_BUCKET"
+}
+
+show_object; show_versions; show_bucket
+```
+
+`terraform apply -replace=terraform_data.hold` は、AWS の資源を変えずに、state だけを書き直すために使います。
+
+| 基準 | 記録 |
+| --- | --- |
+| SSE、鍵、Bucket Key | |
+| 版の数 | |
+| 画面 | `00` の 4 枚（[一覧](#撮る画面)） |
+
+### 7-1. backend の `encrypt`
+
+```sh
+# 変える
+terraform init -reconfigure \
+  -backend-config=cases/changes.s3.tfbackend \
+  -backend-config=local/kms.s3.tfbackend \
+  -backend-config=encrypt=true
+show_object
+
+terraform apply    # 差分なし
+show_object
+
+terraform apply -replace=terraform_data.hold
+show_object
+```
+
+- **見る画面**: `01`
+- **戻し方**: [基準](#基準の-state-を作る)の `init` をもう一度実行し、`terraform apply -replace=terraform_data.hold` の後、`show_object` が基準と同じか確かめます（`Version` は変わります）。
+
+| | 記録 |
+| --- | --- |
+| `init` の後、差分なしの apply の後、書き直した後 | |
+| 本番の backend に `encrypt` を足すなら、どう進めるか | |
+
+### 7-2. バケットの既定の暗号化
+
+```sh
+# 変える。plan が「0 to add, 1 to change, 0 to destroy」のときだけ yes と答える
+terraform -chdir=../bootstrap apply -var kms_bucket_sse_algorithm=AES256
+show_bucket
+show_object
+
+terraform apply -replace=terraform_data.hold
+show_object
+```
+
+- **見る画面**: `02` の 2 枚
+- **戻し方**: `-var` を付けずに `terraform -chdir=../bootstrap apply` を実行すると、既定値に戻ります。続けて `terraform apply -replace=terraform_data.hold` を実行し、`show_bucket` と `show_object` が基準と同じか確かめます。
+
+| | 記録 |
+| --- | --- |
+| 既定を変えた直後と、書き直した後 | |
+| 変える前に書いた版の、SSE と鍵 | |
+
+前の版は、`show_versions` で出た ID を付けて見ます。
+
+```sh
+aws s3api head-object --bucket "$KMS_BUCKET" --key "$STATE" --version-id <版の ID> \
+  --query '{SSE: ServerSideEncryption, KmsKey: SSEKMSKeyId}'
+```
+
+### 7-3. Bucket Key
+
+```sh
+# 変える。plan が「0 to add, 1 to change, 0 to destroy」のときだけ yes と答える
+terraform -chdir=../bootstrap apply -var kms_bucket_key_enabled=false
+show_bucket
+show_object
+
+terraform apply -replace=terraform_data.hold
+show_object
+```
+
+- **見る画面**: `03` の 2 枚
+- **戻し方**: 7-2 と同じです。
+
+| | 記録 |
+| --- | --- |
+| 既定を変えた直後と、書き直した後 | |
+| state 1 個のバケットで、Bucket Key を使う意味はあるか | |
+
+### 7-4. バージョニング
+
+```sh
+show_versions
+
+# 変える。plan が「0 to add, 1 to change, 0 to destroy」のときだけ yes と答える
+terraform -chdir=../bootstrap apply -var kms_bucket_versioning=Suspended
+show_bucket
+
+terraform apply -replace=terraform_data.hold
+show_versions
+terraform apply -replace=terraform_data.hold
+show_versions
+```
+
+- **見る画面**: `04` の 2 枚
+- **戻し方**: 7-2 と同じです。戻して書き直した後に `show_versions` をもう一度見て、停止中に書いた版がどうなったかを記録します。
+
+| | 記録 |
+| --- | --- |
+| 停止中に 2 回書いた後の、版の一覧 | |
+| 停止中の書き込みを間違えたとき、どの版まで戻せるか | |
+| 有効に戻して書いた後の、版の一覧 | |
+
+### 7-5. ロックなしの同時実行
+
+> [!CAUTION]
+> ロックを外した同時実行は、state を壊すことがあります。中身がダミーの、この state だけで試します。
+
+ターミナルを 2 つ使います。B でも `workload/` に移り、`AWS_PROFILE` などと `KMS_BUCKET` を設定し、上の関数を貼り付けます。
+
+```sh
+# A: 変える
+terraform init -reconfigure \
+  -backend-config=cases/changes.s3.tfbackend \
+  -backend-config=local/kms.s3.tfbackend \
+  -backend-config=use_lockfile=false
+terraform state pull | jq '{serial, hold: (.resources[] | select(.name == "hold") | .instances[0].attributes.id)}'
+
+# A: 3 分かかる apply
+terraform apply -auto-approve -var hold_seconds=180 -replace=terraform_data.hold
+```
+
+```sh
+# B: A が sleep している間に。画面 05 も、この間に撮る
+aws s3 ls "s3://$KMS_BUCKET/changes/"
+terraform apply -auto-approve -replace=terraform_data.hold
+terraform state pull | jq '{serial, hold: (.resources[] | select(.name == "hold") | .instances[0].attributes.id)}'
+```
+
+A が終わったら、B で `state pull` の行をもう一度実行し、A と B の画面に出た `Creation complete` の `id` と見比べます。
+
+- **見る画面**: `05`（A が `sleep` している間に撮る）
+- **戻し方**: A も B も終わったことを確かめ、[基準](#基準の-state-を作る)の `init` をもう一度実行します。`jq .backend.config.use_lockfile .terraform/terraform.tfstate` が `true` なら、戻っています。
+
+| | 記録 |
+| --- | --- |
+| 実行前、B の後、A の後の `serial` と `id` | |
+| 実際の AWS の資源を作る構成だったら、何が起きるか | |
+
+### 終わったら
+
+```sh
+terraform -chdir=../bootstrap plan    # No changes。差分があれば、-var なしで apply して戻す
+show_bucket
+```
+
+画面 `06` を撮ります。
+
+### 撮る画面
+
+設定がどう見えるかを、コンソールの画面で残します。全部で 15 枚です。
+
+- **保存先は、非公開のリポジトリだけ**です。アカウント ID、バケット名、鍵の ARN、ユーザー名が写るので、この公開リポジトリには入れません。
+- **撮らない画面**: state の中身（オブジェクトの「開く」「ダウンロード」）、IAM の認証情報、SSO のログイン画面、`terraform output` や `state pull` の結果。
+- 手順はコンソールで**見るだけ**です。設定は、コンソールから変えません。
+
+| ファイル名 | 撮るとき | 画面 | 見る欄 |
+| --- | --- | --- | --- |
+| `00-base-plain-bucket.png` | 基準 | `plain` バケットのプロパティ | バケットのバージョニング、デフォルトの暗号化 |
+| `00-base-kms-bucket.png` | 基準 | `kms` バケットのプロパティ | 同上（暗号化タイプ、鍵、バケットキー） |
+| `00-base-kms-key.png` | 基準 | KMS キーの詳細 | ステータス、キーマネージャー、キーポリシー |
+| `00-base-object.png` | 基準 | state のオブジェクトのプロパティ | サーバー側の暗号化設定、バージョン ID |
+| `01-encrypt-object.png` | 7-1 で書き直した後 | オブジェクトのプロパティ | サーバー側の暗号化設定 |
+| `02-default-sse-bucket.png` | 7-2 で変えた後 | `kms` バケットのプロパティ | デフォルトの暗号化 |
+| `02-default-sse-object.png` | 7-2 で書き直した後 | オブジェクトのプロパティ | サーバー側の暗号化設定 |
+| `03-bucket-key-bucket.png` | 7-3 で変えた後 | `kms` バケットのプロパティ | バケットキー |
+| `03-bucket-key-object.png` | 7-3 で書き直した後 | オブジェクトのプロパティ | バケットキー |
+| `04-versioning-bucket.png` | 7-4 で変えた後 | `kms` バケットのプロパティ | バケットのバージョニング |
+| `04-versioning-versions.png` | 7-4 で 2 回書いた後 | オブジェクトのバージョン | バージョン ID、最終更新日時 |
+| `05-no-lock-objects.png` | 7-5 で A が動いている間 | `changes/` のオブジェクト一覧 | オブジェクトの名前 |
+| `06-restored-kms-bucket.png` | 全部戻した後 | `kms` バケットのプロパティ | `00-base-kms-bucket.png` と同じか |
+| `07-cleanup-buckets.png` | [片付け](#片付け)の後 | バケット一覧を `tfs3l` で絞り込み | 件数 |
+| `07-cleanup-kms-key.png` | 片付けの後 | KMS キーの詳細 | ステータス、削除予定日 |
+
+URL の形は次のとおりです。**ログインして確かめたものではないので、開けなければ右の順にたどります。** 画面の言葉も、実際と少し違うことがあります。
+
+| 画面 | URL の形 | たどり方 |
+| --- | --- | --- |
+| バケットのプロパティ | `https://ap-northeast-1.console.aws.amazon.com/s3/buckets/<バケット名>?region=ap-northeast-1&tab=properties` | S3 → 汎用バケット → バケット名 → プロパティ |
+| オブジェクトの一覧 | `https://ap-northeast-1.console.aws.amazon.com/s3/buckets/<バケット名>?region=ap-northeast-1&prefix=changes/` | バケット名 → オブジェクト → `changes/` |
+| オブジェクトのプロパティ | `https://ap-northeast-1.console.aws.amazon.com/s3/object/<バケット名>?region=ap-northeast-1&prefix=changes/terraform.tfstate` | 一覧 → `terraform.tfstate` → プロパティ |
+| オブジェクトのバージョン | 上と同じ | `terraform.tfstate` → バージョン |
+| バケットの一覧 | `https://ap-northeast-1.console.aws.amazon.com/s3/buckets?region=ap-northeast-1` | S3 → 汎用バケット |
+| KMS キーの詳細 | `https://ap-northeast-1.console.aws.amazon.com/kms/home?region=ap-northeast-1#/kms/keys/<キー ID>` | KMS → カスタマー管理型のキー → キー ID |
 
 ## 片付け
 
@@ -486,6 +731,7 @@ done
 terraform destroy
 ```
 
+問い 7 の設定を戻し忘れていても、`-var` なしのまま消せます。
 `force_destroy = true` なので、残っている版、削除マーカー、ロックファイルもバケットごと消えます。元に戻せません。
 KMS キーはすぐには消えず、7 日間の削除待ちになります。
 

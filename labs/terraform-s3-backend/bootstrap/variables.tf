@@ -29,3 +29,33 @@ variable "name_prefix" {
     error_message = "name_prefix は小文字の英数字とハイフンで、26 文字以内にしてください。"
   }
 }
+
+# 以下は問い 7 で、kms バケットの設定を 1 つだけ変えるときに -var で渡す。渡さずに apply すると元に戻る
+
+variable "kms_bucket_sse_algorithm" {
+  description = "kms バケットの既定の暗号化"
+  type        = string
+  default     = "aws:kms"
+
+  validation {
+    condition     = contains(["aws:kms", "AES256"], var.kms_bucket_sse_algorithm)
+    error_message = "kms_bucket_sse_algorithm は aws:kms か AES256 にしてください。"
+  }
+}
+
+variable "kms_bucket_key_enabled" {
+  description = "kms バケットの S3 Bucket Key を使うか"
+  type        = bool
+  default     = true
+}
+
+variable "kms_bucket_versioning" {
+  description = "kms バケットのバージョニング。一度有効にしたバケットは、無効（Disabled）には戻せない"
+  type        = string
+  default     = "Enabled"
+
+  validation {
+    condition     = contains(["Enabled", "Suspended"], var.kms_bucket_versioning)
+    error_message = "kms_bucket_versioning は Enabled か Suspended にしてください。"
+  }
+}

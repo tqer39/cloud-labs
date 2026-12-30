@@ -32,7 +32,7 @@ resource "aws_s3_bucket_versioning" "state" {
   bucket = each.value.id
 
   versioning_configuration {
-    status = "Enabled"
+    status = each.key == "kms" ? var.kms_bucket_versioning : "Enabled"
   }
 }
 
@@ -57,11 +57,12 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "kms" {
 
   rule {
     apply_server_side_encryption_by_default {
-      sse_algorithm     = "aws:kms"
-      kms_master_key_id = aws_kms_key.state.arn
+      sse_algorithm     = var.kms_bucket_sse_algorithm
+      kms_master_key_id = var.kms_bucket_sse_algorithm == "aws:kms" ? aws_kms_key.state.arn : null
     }
 
-    bucket_key_enabled = true
+    # Bucket Key は SSE-KMS だけの設定
+    bucket_key_enabled = var.kms_bucket_sse_algorithm == "aws:kms" && var.kms_bucket_key_enabled
     # 新しいバケットの既定と同じ値。書かないと、この設定で SSE-C の遮断が外れるおそれがある
     blocked_encryption_types = ["SSE-C"]
   }
