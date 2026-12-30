@@ -468,7 +468,7 @@ terraform output -json bucket | jq -r '"bucket = \"\(.name)\""'
 
 `kms_key_id` の有無は問い 2 で比べたので、省きます。組み合わせも試しません。
 
-**1 回ごとに元へ戻し、戻ったことを確かめてから次へ進みます。** 途中で止まったときは、[途中で止めたとき](#途中で止めたとき)を見ます。
+**1 回ごとに元へ戻し、戻ったことを確かめてから次へ進みます。** 途中で止まったら続きからは再開せず、[途中で止まったとき](#途中で止まったとき)に進みます。
 
 ### 先に予想する
 
@@ -510,7 +510,8 @@ check_backend() {
 use_backend && check_backend false true && terraform apply    # 2 to add
 ```
 
-`中止:` と出たら、先へ進まず、このターミナルの設定を最初からやり直します。以降の書き込みは、すべて `check_backend` に続けて実行します。
+`中止:` と出たら、先へ進みません。この最初の 1 回なら、設定を見直して上のブロックをやり直します。7-1 より後なら、[途中で止まったとき](#途中で止まったとき)に進みます。
+以降の書き込みは、すべて `check_backend` に続けて実行します。
 
 毎回使う観察のコマンドを、関数にしておきます。
 
@@ -547,7 +548,7 @@ show_object; show_versions; show_bucket
 | state の書き直し | `terraform_data.hold` の置換 | — |
 
 - `bootstrap` の資源は、どれも `update in-place` のはずです。`rule` は、中の 1 つを変えるだけでもブロックごと `-` と `+` で表示されることがあるので、値を見比べます。
-- 作成、削除、置換、表にない資源や属性の変更が 1 つでもあれば、`no` と答えて止め、原因を確かめます。
+- 作成、削除、置換、表にない資源や属性の変更が 1 つでもあれば、`no` と答えて止め、[途中で止まったとき](#途中で止まったとき)に進みます。
 - `No changes` なら、もうその設定になっています。apply は要りません。
 
 | 基準 | 記録 |
@@ -725,19 +726,35 @@ terraform -chdir=../bootstrap plan    # No changes
 show_bucket
 ```
 
-plan に差分があれば、[表](#yes-と答えてよい差分)のどの回の戻し忘れかを確かめ、その回の戻し方を実行します。表にない差分なら、apply せずに原因を確かめます。
+plan に差分があれば、[表](#yes-と答えてよい差分)のどの回の戻し忘れかを確かめ、その回の戻し方を実行します。表にない差分なら、apply せずに[途中で止まったとき](#途中で止まったとき)に進みます。
 `bootstrap` の plan では、backend の `encrypt` とロックの戻し忘れは分かりません。それは `check_backend` で見ます。
 
 画面 `06` を撮ります。
 
-### 途中で止めたとき
+### 途中で止まったとき
 
-先に、動いている書き込みが終わるのを待ちます。7-5 の A は、`wait "$A_PID"` で待ちます。
-ターミナルを閉じてしまったら、`pgrep -fl 'terraform apply'` にこの実験の apply が出なくなるまで待ちます。
-ロックが残っていたら、[問い 4-4](#4-4-ロックを外す)で決めた方法で外します。
+続きからは再開しません。資源は使い捨てなので、設定も state も直さずに片付け、必要なら最初からやり直します。
+apply の失敗、ターミナルの喪失、想定外の差分のどれでも、次の順に進みます。
 
-- **続ける場合**: 新しいターミナルで[基準の設定](#基準の-state-を作る)をやり直します。次に 7-1 の「基準に戻す」を実行して暗号化とロックを確かめ、[終わったら](#終わったら)の plan で `bootstrap/` の戻し忘れを見ます。
-- **やめる場合**: 設定を戻さずに、[片付け](#片付け)へ進めます。
+**1. 書き込みが終わったのを確かめる。** [片付けの手順 1](#1-書き込みが終わったのを確かめる)を実行します。
+
+**2. 結果の記録を手元に残す。** 消すと見られなくなるものを、`local/`（git の対象外）に書き出します。`workload/` で実行します。
+新しいターミナルなら、先に[準備](#準備)と同じ変数を設定します。
+
+```sh
+{
+  aws s3api get-bucket-encryption --bucket "$KMS_BUCKET"
+  aws s3api get-bucket-versioning --bucket "$KMS_BUCKET"
+  aws s3api head-object --bucket "$KMS_BUCKET" --key changes/terraform.tfstate
+  aws s3api list-object-versions --bucket "$KMS_BUCKET" --prefix changes/
+} > "local/interrupted-$(date +%Y%m%d-%H%M%S).txt" 2>&1
+```
+
+どの回のどこで止まったかも、記録の表に書きます。
+
+**3. 片付ける。** `labs/terraform-s3-backend/` に戻り、[片付け](#片付け)を手順 2 から最後まで進めます。設定は戻しません。
+
+**4. 必要なら、最初からやり直す。** `workload/local/key-arn.txt` を別の名前に変えて残してから（前の鍵の確認に使います）、[バケットと鍵を作る](#バケットと鍵を作る)から始めます。鍵は新しく作られます。
 
 ### 撮る画面
 
@@ -786,14 +803,40 @@ URL の形は次のとおりです。**ログインして確かめたもので�
 実験を途中でやめたときも、ここを最後まで実行します。`labs/terraform-s3-backend/` から始めます。
 新しいターミナルなら、`AWS_PROFILE`、`AWS_REGION`、`PLAIN_BUCKET`、`KMS_BUCKET` を設定し直します（[準備](#準備)と同じ）。
 
-### 1. 消す前に確かめる
+### 1. 書き込みが終わったのを確かめる
+
+7-5 の A を動かしたターミナルが残っていれば、先に `wait "$A_PID"` で待ちます。次に、動いている Terraform を、引数と作業先（`cwd`）つきで並べます。
+
+```sh
+pids="$(pgrep terraform)"; code=$?
+case $code in
+  0) for p in $(echo "$pids"); do
+       ps -o pid=,command= -p "$p"
+       echo "  cwd: $(lsof -a -p "$p" -d cwd -Fn | sed -n 's/^n//p')"
+     done ;;
+  1) echo 'Terraform は動いていません' ;;
+  *) echo '確かめられません' ;;
+esac
+```
+
+`-chdir` を付けた Terraform も、`cwd` には移った先が出ます。引数だけで判断せず、`cwd` を見ます。
+
+| 表示 | すること |
+| --- | --- |
+| `Terraform は動いていません` | 次へ進む |
+| `cwd` がすべて、この実験の `bootstrap/`、`workload/`、`naming/` の外 | 別の作業のもの。触らずに次へ進む |
+| `cwd` がこの実験の `bootstrap/`、`workload/`、`naming/` のどれか | 終わるのを待ち、もう一度並べる |
+| `cwd` が空、`確かめられません`、10 分待っても終わらない | **destroy に進まず**、この実験の持ち主に聞く |
+
+どの場合も、プロセスを `kill` しません。
+
+### 2. 消す前に確かめる
 
 ```sh
 cd bootstrap
 ls backend_override.tf          # 「ない」と出るのが正しい。あれば問い 5 の手順で手元に戻す
 terraform state list            # 10 行（資源 8 個と data 2 個）
-terraform -chdir=../naming state list   # 何も出ない。出たら naming/ で destroy する（state をなくした場合は、手順 3 で見つける）
-pgrep -fl 'terraform apply'     # この実験の apply がない（別の作業のものは止めない）
+terraform -chdir=../naming state list   # 何も出ない。出たら naming/ で destroy する（state をなくした場合は、手順 4 で見つける）
 
 terraform output -raw kms_key_arn > ../workload/local/key-arn.txt   # 7 日後の確認に使う
 
@@ -805,12 +848,16 @@ done
 ```
 
 `*.tflock` は、`DeleteMarkers` にあって `Versions` に古い版だけがあるなら、外れたロックの跡です。
-今もロックが残っているかは、`aws s3 ls --recursive "s3://$PLAIN_BUCKET/"` に `.tflock` が出るかで分かります。
-出たら、動いている Terraform がないことを確かめてから進みます。
+
+ロックが残っていても、手順 1 で書き込みが終わったと確かめてあれば、多くの場合はそのまま消せます。
+
+- **`workload/` のロック**（バケットの中の `*.tflock`）: `bootstrap/` の destroy は、この state を使わないので止まりません。バケットごと消えます。
+- **手元の `bootstrap/` の state のロック**: Terraform が終われば外れます。`Error acquiring the state lock` と出たら、まだ動いているものがあるので、手順 1 に戻ります。
+- **問い 5 の案 B の途中で止まったとき**: `bootstrap/` の state がバケットにあり、ロックが残ると手元に戻せません。[問い 4-4](#4-4-ロックを外す)の確認をして、`bootstrap/` で `terraform force-unlock <確かめた ID>` を実行してから戻します。
 
 `workload/` は AWS の資源を作らないので、destroy は要りません。
 
-### 2. 消す
+### 3. 消す
 
 ```sh
 terraform destroy
@@ -821,7 +868,7 @@ terraform destroy
 `force_destroy = true` なので、残っている版、削除マーカー、ロックファイルもバケットごと消えます。元に戻せません。
 KMS キーはすぐには消えず、7 日間の削除待ちになります。
 
-### 3. 消えたことを確かめる
+### 4. 消えたことを確かめる
 
 state は、なくすと「何もない」ように見えます。state ではなく、AWS に残っているものを見ます。
 1 つずつ実行します。エラーが出たら、確かめられていないので、直してからやり直します。
@@ -851,7 +898,7 @@ aws kms describe-key --key-id "$(cat ../workload/local/key-arn.txt)" \
 - タグの検索は反映が遅れることがあり、消したバケットや削除待ちの鍵が出ることもあります。バケットは `list-buckets` の結果で判断します。
 - バケットが残っていたら、[最後の手順](#state-がないのに資源が残っているとき)で消し、この手順をやり直します。
 
-### 4. 削除待ちが終わってから確かめる
+### 5. 削除待ちが終わってから確かめる
 
 `DeletionDate` から、さらに 24 時間ほど遅れることがあります。8 日後を目安に実行します。
 
@@ -859,7 +906,7 @@ aws kms describe-key --key-id "$(cat ../workload/local/key-arn.txt)" \
 aws kms describe-key --key-id "$(cat ../workload/local/key-arn.txt)"   # NotFoundException
 ```
 
-### 5. 手元のファイルは残す
+### 6. 手元のファイルは残す
 
 state、退避した state、`local/` の記録は、消さずに残します。残った資源に後から気づいたときの手がかりになります。
 どれも git の対象外です。アカウント ID が入っているので、共有はしません。
@@ -875,7 +922,7 @@ state、退避した state、`local/` の記録は、消さずに残します。
 
 state をなくしたときや、apply が途中で失敗して destroy できないときの手順です。`bootstrap/` で実行します。
 
-**1. 残っているバケットを探す。** [手順 3](#3-消えたことを確かめる) の `list-buckets` とタグの検索で探します。`naming/local/apply.log` があれば見比べます。
+**1. 残っているバケットを探す。** [手順 4](#4-消えたことを確かめる) の `list-buckets` とタグの検索で探します。`naming/local/apply.log` があれば見比べます。
 
 **2. 1 個ずつ消す。** 版と削除マーカーもすべて消し、元に戻せません。
 
@@ -899,7 +946,7 @@ aws kms schedule-key-deletion --key-id <鍵の ARN> --pending-window-in-days 7
 echo <鍵の ARN> > ../workload/local/key-arn.txt
 ```
 
-終わったら、[手順 3](#3-消えたことを確かめる) に戻ります。
+終わったら、[手順 4](#4-消えたことを確かめる) に戻ります。
 
 ## 参考
 
