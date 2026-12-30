@@ -2,6 +2,7 @@
 
 S3 backend の暗号化、ロック、state の置き場所を、**予想してから**動かして確かめます。
 この README に答えは書いていません。予想の欄を埋めてから、コマンドを実行してください。
+2026-12-30 に通した結果と、おすすめの設定は [results.md](results.md) にあります。**答えが載っているので、予想を書いてから開いてください。**
 
 | 問い | 内容 |
 | --- | --- |
@@ -758,7 +759,7 @@ mkdir -p "<非公開のリポジトリ>/terraform-s3-backend/screenshots/$(date 
 | `00-base-plain-bucket.png` | 基準 | `plain` バケットのプロパティ | バケットのバージョニング、デフォルトの暗号化 |
 | `00-base-kms-bucket.png` | 基準 | `kms` バケットのプロパティ | 同上（暗号化タイプ、鍵、バケットキー） |
 | `00-base-kms-key.png` | 基準 | KMS キーの詳細 | ステータス、キーマネージャー、キーポリシー |
-| `00-base-object.png` | 基準 | state のオブジェクトのプロパティ | サーバー側の暗号化設定、バージョン ID |
+| `00-base-object.png` | 基準 | state のオブジェクトのプロパティ | サーバー側の暗号化設定、最終更新日時 |
 | `01-encrypt-object.png` | 7-1 で書き直した後 | オブジェクトのプロパティ | サーバー側の暗号化設定 |
 | `02-default-sse-bucket.png` | 7-2 で変えた後 | `kms` バケットのプロパティ | デフォルトの暗号化 |
 | `02-default-sse-object.png` | 7-2 で書き直した後 | オブジェクトのプロパティ | サーバー側の暗号化設定 |
@@ -771,14 +772,15 @@ mkdir -p "<非公開のリポジトリ>/terraform-s3-backend/screenshots/$(date 
 | `07-cleanup-buckets.png` | [片付け](#片付け)の後 | バケット一覧を `tfs3l` で絞り込み | 件数 |
 | `07-cleanup-kms-key.png` | 片付けの後 | KMS キーの詳細 | ステータス、削除予定日 |
 
-URL の形は次のとおりです。**ログインして確かめたものではないので、開けなければ右の順にたどります。** 画面の言葉も、実際と少し違うことがあります。
+URL の形は次のとおりです。2026-12-30 に開けることを確かめました。開けなくなっていたら、右の順にたどります。
+画面は縦に長いので、窓を縦に伸ばすと、見る欄が 1 枚に収まります。
 
 | 画面 | URL の形 | たどり方 |
 | --- | --- | --- |
 | バケットのプロパティ | `https://ap-northeast-1.console.aws.amazon.com/s3/buckets/<バケット名>?region=ap-northeast-1&tab=properties` | S3 → 汎用バケット → バケット名 → プロパティ |
 | オブジェクトの一覧 | `https://ap-northeast-1.console.aws.amazon.com/s3/buckets/<バケット名>?region=ap-northeast-1&prefix=changes/` | バケット名 → オブジェクト → `changes/` |
 | オブジェクトのプロパティ | `https://ap-northeast-1.console.aws.amazon.com/s3/object/<バケット名>?region=ap-northeast-1&prefix=changes/terraform.tfstate` | 一覧 → `terraform.tfstate` → プロパティ |
-| オブジェクトのバージョン | 上と同じ | `terraform.tfstate` → バージョン |
+| オブジェクトのバージョン | 上の URL に `&tab=versions` を付ける | `terraform.tfstate` → バージョン |
 | バケットの一覧 | `https://ap-northeast-1.console.aws.amazon.com/s3/buckets?region=ap-northeast-1` | S3 → 汎用バケット |
 | KMS キーの詳細 | `https://ap-northeast-1.console.aws.amazon.com/kms/home?region=ap-northeast-1#/kms/keys/<キー ID>` | KMS → カスタマー管理型のキー → キー ID |
 
