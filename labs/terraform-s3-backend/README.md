@@ -10,6 +10,7 @@ S3 backend の暗号化、ロック、state の置き場所を、**予想して�
 | [3](#問い-3-暗号化した-state-の機密の値) | 暗号化した state を `terraform state pull` すると、機密の値は読めるか |
 | [4](#問い-4-ロック) | 強制終了と同時実行で、ロックはどうなるか。安全な外し方は何か |
 | [5](#問い-5-state-用バケット自体の-state) | state 用バケット自体の state を、どこに置くか |
+| [6](#問い-6-バケット名の組み立て方) | アカウント専用の名前空間の名前は、どの書き方なら作れるか |
 
 ## 構成
 
@@ -17,17 +18,20 @@ S3 backend の暗号化、ロック、state の置き場所を、**予想して�
 | --- | --- | --- |
 | `bootstrap/` | state 用のバケットと鍵を作る | S3 バケット 2 個、KMS キー 1 個 |
 | `workload/` | S3 backend を使う側 | state とロックのオブジェクトだけ |
+| `naming/` | バケット名の書き方を比べる（問い 6 だけで使う） | 空の S3 バケットを 1 個ずつ。すぐ消す |
 
 - `plain` バケットには、暗号化の設定を書いていません。`kms` バケットは、既定の暗号化を、作った KMS キーの SSE-KMS にしています。
 - バケット名は[アカウント専用の名前空間](https://docs.aws.amazon.com/AmazonS3/latest/userguide/gpbucketnamespaces.html)の形です。
-  例: `tfstate-lab-plain-111122223333-ap-northeast-1-an`。接尾辞の 31 文字も、上限の 63 文字に含まれます。
+  例: `tfstate-lab-plain-111122223333-ap-northeast-1-an`。
+- 名前は、`aws_caller_identity` と `aws_region` の data から `bucket` に組み立て、`bucket_namespace = "account-regional"` を付けています。
+- backend の `bucket` には、できあがった完全な名前が要ります。`backend` ブロックには変数、local、data を書けないので、`bootstrap/` の output を `-backend-config` で渡します。
 - `workload/cases/` に、比べる条件を 1 つずつファイルにしてあります。実際のバケット名と鍵は `workload/local/`（git の対象外）に書き出します。
 
 ### SSE-C を外した理由
 
 自分で鍵を渡す SSE-C（`sse_customer_key`）は、この実験で扱いません。
 2026 年 4 月から、新しいバケットは [SSE-C の書き込みを既定で拒否します](https://docs.aws.amazon.com/AmazonS3/latest/userguide/default-s3-c-encryption-setting-faq.html)。
-`PutBucketEncryption` で遮断を外せば使えますが、既定の安全策をわざわざ外すことになり、5 つの問いにも要らないためです。
+`PutBucketEncryption` で遮断を外せば使えますが、既定の安全策をわざわざ外すことになり、この実験の問いにも要らないためです。
 
 ## 費用
 
@@ -375,6 +379,53 @@ terraform state list    # 8 個あるか確かめる
 
 案 C は、この実験では作りません。`bootstrap/main.tf` と同じ設定を AWS CLI で作るなら、何回の操作になるかを数えて比べます。
 
+## 問い 6: バケット名の組み立て方
+
+`naming/` で、`aws_s3_bucket` の書き方だけを変えて比べます。本体のバケットには影響しません。
+先に [`naming/main.tf`](naming/main.tf) の `cases` を読み、すべての行の予想を書きます。
+
+| 条件 | `bucket` | `bucket_prefix` | `bucket_namespace` | 予想（作れるか。だめなら plan と apply のどちらで止まるか） | 実際（できた名前と長さ、またはエラー） |
+| --- | --- | --- | --- | --- | --- |
+| `short-name` | 短い名前だけ | なし | `account-regional` | | |
+| `no-namespace` | 完全な名前（末尾 `-an`） | なし | なし | | |
+| `prefix-15` | なし | 15 文字 | `account-regional` | | |
+| `prefix-6` | なし | 6 文字 | `account-regional` | | |
+| `full-name` | 完全な名前を data から組み立てる | なし | `account-regional` | | |
+
+`bucket_prefix` の 2 行は、バケット名の上限 63 文字と、接尾辞 `-111122223333-ap-northeast-1-an` の長さから予想します。
+
+**1 条件ずつ、apply の成否にかかわらず destroy してから次へ進みます。** 途中でやめるときも、destroy までは実行します。
+
+```sh
+cd ../naming
+cp ../bootstrap/terraform.tfvars terraform.tfvars
+terraform init
+
+export TF_VAR_naming_case=short-name    # 上の表の順に変える
+terraform plan
+terraform apply
+terraform state list
+terraform output bucket
+
+terraform destroy
+terraform state list                    # 何も出ないことを確かめてから、次の条件へ
+```
+
+最後の `full-name` では、destroy の前に、できあがった名前を backend に書く形を確かめます。
+
+```sh
+terraform output -json bucket | jq -r '"bucket = \"\(.name)\""'
+```
+
+| | 記録 |
+| --- | --- |
+| 予想と違った条件 | |
+| エラーを返したのは、Terraform の provider か、AWS か | |
+| `bucket_prefix` に使える最大の文字数 | |
+| 本体の書き方（data から組み立てて `bucket` に書く）を選ぶ理由 | |
+
+全部終わったら、`unset TF_VAR_naming_case` と `cd ../bootstrap` を実行します。
+
 ## 片付け
 
 実験を途中でやめたときも、ここを最後まで実行します。`labs/terraform-s3-backend/` から始めます。
@@ -386,6 +437,7 @@ terraform state list    # 8 個あるか確かめる
 cd bootstrap
 ls backend_override.tf          # 「ない」と出るのが正しい。あれば問い 5 の手順で手元に戻す
 terraform state list            # 8 個
+terraform -chdir=../naming state list   # 何も出ない。出たら naming/ で destroy する
 pgrep -fl 'terraform apply'     # 動いている apply がない
 
 terraform output -raw kms_key_arn > ../workload/local/key-arn.txt   # 7 日後の確認に使う
@@ -443,8 +495,9 @@ aws kms describe-key --key-id "$(cat ../workload/local/key-arn.txt)"   # NotFoun
 手順 3 でバケットが消え、鍵が削除待ちになったことを確かめた後に消します。`key-arn.txt` は手順 4 まで残します。
 
 ```sh
-rm -rf .terraform ../workload/.terraform
+rm -rf .terraform ../workload/.terraform ../naming/.terraform
 rm -f terraform.tfstate terraform.tfstate.* bootstrap.tfplan terraform.tfvars
+rm -f ../naming/terraform.tfstate* ../naming/terraform.tfvars
 rm -f ../workload/local/*.s3.tfbackend ../workload/trace.log
 git -C .. status --short --ignored .    # 残ったファイルを確かめる
 ```

@@ -11,6 +11,6 @@ terraform {
 }
 
 provider "aws" {
-  region              = local.region
+  region              = "ap-northeast-1"
   allowed_account_ids = [var.account_id]
 }

@@ -1,10 +1,11 @@
-locals {
-  region = "ap-northeast-1"
+data "aws_caller_identity" "current" {}
+data "aws_region" "current" {}
 
+locals {
   # plain: 暗号化の設定を書かない。kms: 既定の暗号化を SSE-KMS にする
   buckets = {
     for kind in ["plain", "kms"] :
-    kind => "${var.name_prefix}-${kind}-${var.account_id}-${local.region}-an"
+    kind => "${var.name_prefix}-${kind}-${data.aws_caller_identity.current.account_id}-${data.aws_region.current.region}-an"
   }
 
   tags = {
