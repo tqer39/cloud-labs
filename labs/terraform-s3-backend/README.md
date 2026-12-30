@@ -374,7 +374,7 @@ aws s3 ls "s3://$PLAIN_BUCKET/bootstrap/"
 ```sh
 rm backend_override.tf
 terraform init -migrate-state
-terraform state list    # 8 個あるか確かめる
+terraform state list    # 10 行（資源 8 個と data 2 個）あるか確かめる
 ```
 
 案 C は、この実験では作りません。`bootstrap/main.tf` と同じ設定を AWS CLI で作るなら、何回の操作になるかを数えて比べます。
@@ -411,6 +411,8 @@ terraform destroy
 terraform state list                    # 何も出ないことを確かめてから、次の条件へ
 ```
 
+バケットができたかは、`terraform state list` に `aws_s3_bucket.this` があるかで判断します。output は、できなかったときにも名前を出すことがあります。
+
 最後の `full-name` では、destroy の前に、できあがった名前を backend に書く形を確かめます。
 
 ```sh
@@ -436,7 +438,7 @@ terraform output -json bucket | jq -r '"bucket = \"\(.name)\""'
 ```sh
 cd bootstrap
 ls backend_override.tf          # 「ない」と出るのが正しい。あれば問い 5 の手順で手元に戻す
-terraform state list            # 8 個
+terraform state list            # 10 行（資源 8 個と data 2 個）
 terraform -chdir=../naming state list   # 何も出ない。出たら naming/ で destroy する
 pgrep -fl 'terraform apply'     # 動いている apply がない
 
