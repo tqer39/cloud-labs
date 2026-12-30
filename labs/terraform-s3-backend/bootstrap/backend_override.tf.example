@@ -1,0 +1,8 @@
+# 問い 5 の案 B で使う。backend_override.tf に写す（*_override.tf は git の対象外）
+terraform {
+  backend "s3" {
+    key          = "bootstrap/terraform.tfstate"
+    region       = "ap-northeast-1"
+    use_lockfile = true
+  }
+}

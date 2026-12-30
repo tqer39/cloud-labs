@@ -1,0 +1,3 @@
+# kms_key_id は local/key.s3.tfbackend で渡す
+key     = "kms-encrypt-key/terraform.tfstate"
+encrypt = true

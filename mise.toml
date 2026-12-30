@@ -1,0 +1,18 @@
+[tools]
+terraform = "1.17.3"
+
+[tasks.check]
+description = "AWS の認証なしで Terraform を検査する"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+terraform fmt -check -recursive -diff
+for root in labs/terraform-s3-backend/bootstrap labs/terraform-s3-backend/workload; do
+  echo "== ${root}"
+  # backend の切り替え中でも壊さないように、作業ディレクトリを分ける
+  export TF_DATA_DIR=.terraform-check
+  terraform -chdir="${root}" init -backend=false -input=false -lockfile=readonly
+  terraform -chdir="${root}" validate
+  terraform -chdir="${root}" test
+done
+'''

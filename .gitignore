@@ -1,0 +1,29 @@
+# Terraform の作業ディレクトリ（backend の実値も入る）
+.terraform/
+.terraform-*/
+
+# state（機密の値とアカウント ID が入る）
+*.tfstate
+*.tfstate.*
+.terraform.tfstate.lock.info
+
+# plan（機密の値が入る）
+*.tfplan
+*.plan
+tfplan*
+
+# 実値を書くファイル。例は *.example に書く
+*.tfvars
+*.tfvars.json
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+labs/**/local/
+.env
+.env.*
+
+# ログ
+crash.log
+crash.*.log
+*.log
