@@ -62,6 +62,8 @@ S3 backend の暗号化、ロック、state の置き場所を、**予想して�
 
 ### ログインと取り違えの確認
 
+macOS の zsh は、そのままだと行末の `#` をコメントとして扱いません。ターミナルごとに、先に `setopt interactive_comments` を実行します。
+
 ```sh
 cd labs/terraform-s3-backend
 mise trust && mise install
@@ -376,6 +378,7 @@ terraform state list    # 8 個あるか確かめる
 ## 片付け
 
 実験を途中でやめたときも、ここを最後まで実行します。`labs/terraform-s3-backend/` から始めます。
+新しいターミナルなら、`AWS_PROFILE`、`AWS_REGION`、`PLAIN_BUCKET`、`KMS_BUCKET` を設定し直します（[準備](#準備)と同じ）。
 
 ### 1. 消す前に確かめる
 
