@@ -21,8 +21,8 @@ variables {
 run "bucket_is_in_account_regional_namespace" {
   assert {
     condition = output.bucket_names == {
-      plain = "tfstate-lab-plain-111122223333-ap-northeast-1-an"
-      kms   = "tfstate-lab-kms-111122223333-ap-northeast-1-an"
+      plain = "tfs3lab-plain-111122223333-ap-northeast-1-an"
+      kms   = "tfs3lab-kms-111122223333-ap-northeast-1-an"
     }
     error_message = "バケット名が <名前>-<アカウント ID>-<リージョン>-an になっていない"
   }

@@ -20,7 +20,7 @@ run "full_name_is_built_from_data" {
   }
 
   assert {
-    condition     = aws_s3_bucket.this.bucket == "tfstate-naming-111122223333-ap-northeast-1-an"
+    condition     = aws_s3_bucket.this.bucket == "tfs3lab-naming-111122223333-ap-northeast-1-an"
     error_message = "data から完全な名前を組み立てられていない"
   }
 }

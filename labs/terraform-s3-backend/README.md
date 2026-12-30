@@ -19,10 +19,12 @@ S3 backend の暗号化、ロック、state の置き場所を、**予想して�
 | `bootstrap/` | state 用のバケットと鍵を作る | S3 バケット 2 個、KMS キー 1 個 |
 | `workload/` | S3 backend を使う側 | state とロックのオブジェクトだけ |
 | `naming/` | バケット名の書き方を比べる（問い 6 だけで使う） | 空の S3 バケットを 1 個ずつ。すぐ消す |
+| `scripts/` | 強制終了（問い 4）と、state をなくしたときのバケットの削除 | なし |
 
 - `plain` バケットには、暗号化の設定を書いていません。`kms` バケットは、既定の暗号化を、作った KMS キーの SSE-KMS にしています。
 - バケット名は[アカウント専用の名前空間](https://docs.aws.amazon.com/AmazonS3/latest/userguide/gpbucketnamespaces.html)の形です。
-  例: `tfstate-lab-plain-111122223333-ap-northeast-1-an`。
+  例: `tfs3lab-plain-111122223333-ap-northeast-1-an`。
+- 名前は、この実験だけの `tfs3lab-` で始めます。例外は問い 6 の `prefix-6` です。6 文字の長さを試す条件なので `tfs3lab-` を付けられず、`tfs3l-` にしています。
 - 名前は、`aws_caller_identity` と `aws_region` の data から `bucket` に組み立て、`bucket_namespace = "account-regional"` を付けています。
 - backend の `bucket` には、できあがった完全な名前が要ります。`backend` ブロックには変数、local、data を書けないので、`bootstrap/` の output を `-backend-config` で渡します。
 - `workload/cases/` に、比べる条件を 1 つずつファイルにしてあります。実際のバケット名と鍵は `workload/local/`（git の対象外）に書き出します。
@@ -54,25 +56,13 @@ S3 backend の暗号化、ロック、state の置き場所を、**予想して�
 
 ### 必要なもの
 
-- `mise`、AWS CLI v2、`jq`
+- `mise`、AWS CLI v2、`jq`、Python 3.9 以上
 - **検証用アカウント**へのログイン。本番や管理用のアカウントは使いません。
-- 権限: 検証用アカウントの管理者相当が簡単です。絞るなら次のとおりです。
+- 権限: 検証用アカウントの管理者権限。
 
-| 対象 | 操作 |
-| --- | --- |
-| 本体のバケット: `arn:aws:s3:::tfstate-lab-*` と `arn:aws:s3:::tfstate-lab-*/*` | `s3:*` |
-| 問い 6 のバケット: `arn:aws:s3:::tfstate-naming*` と `arn:aws:s3:::tflab-*`、それぞれに `/*` を付けたもの | `s3:*` |
-| 残ったバケットの確認（`Resource: "*"`） | `s3:ListAllMyBuckets` |
-| KMS（キーの作成は `Resource: "*"`） | `CreateKey` `TagResource` `UntagResource` `DescribeKey` `GetKeyPolicy` `PutKeyPolicy` `GetKeyRotationStatus` `ListResourceTags` `ScheduleKeyDeletion` `Encrypt` `Decrypt` `GenerateDataKey` |
-| 片付けの確認（`Resource: "*"`） | `tag:GetResources` |
-
-`bootstrap/` の `name_prefix` を変えるときは、`tfstate-lab-*` も同じ名前に変えます。
-
-**権限不足は、実験の結果として記録しません。** エラーに `AccessDenied`、`is not authorized to perform`、`StatusCode: 403` のどれかがあれば、まず権限を疑います。
-
-1. エラーに出た操作名と ARN を、上の表と見比べる。組織の SCP などで拒否されていることもある。
-2. 途中まで作られていることがあるので、`terraform state list` を見て destroy する。
-3. 権限を直し、同じ条件を最初からやり直す。それでも同じエラーなら、エラーの全文を実際の欄に書く。
+**権限不足は、実験の結果として記録しません。** 管理者でも、組織の SCP などで拒否されることがあります。
+エラーに `AccessDenied`、`is not authorized to perform`、`StatusCode: 403` のどれかがあれば、まず権限を疑います。
+途中まで作られていることがあるので、`terraform state list` を見て destroy し、権限を直してから、同じ条件を最初からやり直します。
 
 ### ログインと取り違えの確認
 
@@ -296,38 +286,21 @@ terraform state list
 
 ### 4-3. 強制終了する
 
-同じ PC の別の Terraform を巻き込まないように、名前では探さず、**A が控えた PID だけ**を止めます。
+A で、次のスクリプトを実行します。
 
 ```sh
-# A: 自分の PID を控えてから、同じ PID のまま Terraform に置き換わる
-sh -c 'echo $$ > local/apply.pid; exec terraform apply -auto-approve -var hold_seconds=300 -replace=terraform_data.hold'
+# A
+python3 ../scripts/kill_apply.py
 ```
 
-A に `Provisioning with 'local-exec'...` が出たら、B で PID と親子関係を確かめます。
+[`kill_apply.py`](scripts/kill_apply.py) は、4-1 と同じ apply を自分の子として起動し、ロックができて `sleep` に進んだ後に、その子を `SIGKILL` で止めます。
+止めるのは自分が起動した Terraform だけで、同じ PC のほかの Terraform には影響しません。
+`失敗:` と出たときは強制終了できていないので、4-3 の結果として記録せず、ロックを確かめてからやり直します。
+
+終わったら、30 秒ほど待ってから観察します。残った `sleep` は自然に終わります。
 
 ```sh
 # B
-TF_PID="$(cat local/apply.pid)"
-CHILD_PID="$(pgrep -P "$TF_PID")"
-ps -o pid,ppid,lstart,command -p "$TF_PID"
-ps -o pid,ppid,lstart,command -p "$CHILD_PID"
-lsof -a -p "$TF_PID" -d cwd
-```
-
-次の 4 つがそろったときだけ、先へ進みます。1 つでも違えば止めずに、A の Ctrl-C で終えてやり直します。
-
-- `TF_PID` のコマンドが、`hold_seconds=300` の付いた `terraform apply` で、開始時刻が A で始めた時刻と合う。
-- `TF_PID` の作業ディレクトリ（`lsof` の `NAME`）が、この実験の `workload/` である。
-- `CHILD_PID` が 1 個だけで、コマンドが `sleep 300` である。
-- `CHILD_PID` の `PPID` が、`TF_PID` と同じである。
-
-```sh
-# B
-kill -KILL "$TF_PID"
-ps -o pid,ppid,lstart,command -p "$CHILD_PID"   # 残っていれば、さっきと同じ開始時刻の sleep 300 か確かめる
-kill "$CHILD_PID"                               # 上で確かめられたときだけ実行する
-rm local/apply.pid
-
 aws s3api head-object --bucket "$PLAIN_BUCKET" --key "$LOCK"
 terraform state list
 terraform plan
@@ -437,36 +410,31 @@ mkdir -p local
 terraform init
 ```
 
-state をなくしてもバケットを探せるように、作る前と作った後に、名前を `local/buckets.jsonl`（git の対象外）に残します。
+1 条件ずつ、次を実行します。`tee` で、作る前に表示される plan の名前と、作った後の名前（`id=`）を `local/apply.log`（git の対象外）に残します。
 
 ```sh
 export TF_VAR_naming_case=short-name    # 上の表の順に変える
+terraform apply -no-color 2>&1 | tee -a local/apply.log
+```
 
-# 作る前: 条件と、plan の時点で決まっている名前を記録する。bucket が null なら、apply で決まる
-terraform plan -out=naming.tfplan
-terraform show -json naming.tfplan | jq -c '{when: "before", time: (now | todate), case: .variables.naming_case.value}
-  + (.planned_values.root_module.resources[] | select(.address == "aws_s3_bucket.this") | .values | {bucket, bucket_prefix})' \
-  >> local/buckets.jsonl
-tail -n 1 local/buckets.jsonl           # 今の条件が書けたか確かめてから apply する
-
-terraform apply naming.tfplan
-
-# 作った後: apply が失敗しても必ず実行する。バケットがなければ、何も足されない
-terraform show -json | jq -c '{when: "after", time: (now | todate)}
-  + (.values.root_module.resources[]? | select(.address == "aws_s3_bucket.this") | .values | {bucket, bucket_prefix})' \
-  >> local/buckets.jsonl
+```sh
 terraform state list
 terraform output bucket
+```
 
+バケットができたかは、`terraform state list` に `aws_s3_bucket.this` があるかで判断します。output は、できなかったときにも名前を出すことがあります。
+
+```sh
 terraform destroy
-terraform state list                    # 何も出ない
-aws s3api list-buckets --query 'Buckets[?starts_with(Name, `tfstate-naming`) || starts_with(Name, `tflab-`)].Name'
+```
+
+```sh
+terraform state list    # 何も出ない
+aws s3api list-buckets --query 'Buckets[?starts_with(Name, `tfs3lab-naming`) || starts_with(Name, `tfs3l-`)].Name'    # []
 ```
 
 `state list` に何も出ず、`list-buckets` も `[]` になってから、次の条件へ進みます。
 バケットが残っているのに state にないときは、[片付けの最後の手順](#state-がないのに資源が残っているとき)で消します。
-
-バケットができたかは、`terraform state list` に `aws_s3_bucket.this` があるかで判断します。output は、できなかったときにも名前を出すことがあります。
 
 最後の `full-name` では、destroy の前に、できあがった名前を backend に書く形を確かめます。
 
@@ -524,35 +492,31 @@ KMS キーはすぐには消えず、7 日間の削除待ちになります。
 ### 3. 消えたことを確かめる
 
 state は、なくすと「何もない」ように見えます。state ではなく、AWS に残っているものを見ます。
+1 つずつ実行します。エラーが出たら、確かめられていないので、直してからやり直します。
 
 ```sh
-# この実験の名前で始まるバケットを、ログイン中のアカウントから探す。
-# name_prefix を変えたときは、その名前も条件に足す
-left_buckets() {
-  aws s3api list-buckets --output text --query \
-    'Buckets[?starts_with(Name, `tfstate-lab-`) || starts_with(Name, `tfstate-naming`) || starts_with(Name, `tflab-`)].[Name]'
-}
+aws sts get-caller-identity --query Account --output text    # 検証用アカウント
+```
 
-aws sts get-caller-identity --query Account --output text   # 検証用アカウントか確かめる
-left_buckets                                                # 何も出ず、エラーもない
+```sh
+# この実験の名前で始まるバケット。[] になる。name_prefix を変えたときは、その名前も条件に足す
+aws s3api list-buckets --query 'Buckets[?starts_with(Name, `tfs3lab-`) || starts_with(Name, `tfs3l-`)].Name'
+```
 
-# 控えた名前でも確かめる。すべて 404 Not Found
-{ printf '%s\n' "$PLAIN_BUCKET" "$KMS_BUCKET"
-  cat ../naming/local/buckets.jsonl 2>/dev/null | jq -r '.bucket // empty'; } | sort -u |
-  while read -r b; do echo "== $b"; aws s3api head-bucket --bucket "$b"; done
-
-aws kms describe-key --key-id "$(cat ../workload/local/key-arn.txt)" \
-  --query 'KeyMetadata.{State: KeyState, DeletionDate: DeletionDate}'   # PendingDeletion
-
-# 名前が違っても見つかるように、タグでも探す。S3 が出ない
+```sh
+# この実験のタグが付いたもの。S3 が出ない
 aws resourcegroupstaggingapi get-resources \
   --tag-filters Key=Experiment,Values=terraform-s3-backend \
   --query 'ResourceTagMappingList[].ResourceARN'
 ```
 
-- タグの検索は反映が遅れることがあり、消したバケットや削除待ちの鍵が出ることもあります。出た名前は `head-bucket` で確かめます。
-- `403` は「消えた」ではなく、権限かアカウントの違いです。
-  ただし、アカウント ID が入っていない短い名前は、ほかの人が同じ名前のバケットを持っていても `403` になります。`left_buckets` に出なければ、自分のバケットではありません。
+```sh
+# State が PendingDeletion になる
+aws kms describe-key --key-id "$(cat ../workload/local/key-arn.txt)" \
+  --query 'KeyMetadata.{State: KeyState, DeletionDate: DeletionDate}'
+```
+
+- タグの検索は反映が遅れることがあり、消したバケットや削除待ちの鍵が出ることもあります。バケットは `list-buckets` の結果で判断します。
 - バケットが残っていたら、[最後の手順](#state-がないのに資源が残っているとき)で消し、この手順をやり直します。
 
 ### 4. 削除待ちが終わってから確かめる
@@ -563,29 +527,14 @@ aws resourcegroupstaggingapi get-resources \
 aws kms describe-key --key-id "$(cat ../workload/local/key-arn.txt)"   # NotFoundException
 ```
 
-### 5. 手元のファイルを消す
+### 5. 手元のファイルは残す
 
-**手順 3 がすべて済むまで、state も、退避した state（`*.lost`、`*.before-migrate`、`*.backup`）も、`naming/local/` の記録も消しません。**
-次のコマンドは、バケットが残っているとき、確認に失敗したとき、鍵が削除待ちでないときには、何も消しません。
-`key-arn.txt` は手順 4 まで残します。
-
-```sh
-if left="$(left_buckets)" && [ -z "$left" ] &&
-  [ "$(aws kms describe-key --key-id "$(cat ../workload/local/key-arn.txt)" --query KeyMetadata.KeyState --output text)" = PendingDeletion ]; then
-  rm -rf .terraform ../workload/.terraform ../naming/.terraform ../naming/local
-  find . ../naming -maxdepth 1 -type f \( -name 'terraform.tfstate*' -o -name '*.tfplan' -o -name terraform.tfvars \) -delete
-  find ../workload/local -type f -name '*.s3.tfbackend' -delete
-  rm -f ../workload/trace.log
-else
-  echo "消していません。手順 3 に戻ってください: ${left}"
-fi
-git -C .. status --short --ignored .    # 残ったファイルを確かめる
-```
+state、退避した state、`local/` の記録は、消さずに残します。残った資源に後から気づいたときの手がかりになります。
+どれも git の対象外です。アカウント ID が入っているので、共有はしません。
 
 | 確認 | 日時と結果 |
 | --- | --- |
-| 本体のバケット 2 個が 404 | |
-| 問い 6 のバケットが残っていない（名前とタグの両方で確認） | |
+| バケットが残っていない（名前とタグの両方で確認） | |
 | 鍵が `PendingDeletion`、削除予定日 | |
 | 鍵が `NotFoundException` | |
 | 実際の費用（Cost Explorer。反映に 1 日ほどかかる） | |
@@ -594,41 +543,19 @@ git -C .. status --short --ignored .    # 残ったファイルを確かめる
 
 state をなくしたときや、apply が途中で失敗して destroy できないときの手順です。`bootstrap/` で実行します。
 
-**1. 残っているバケットを探す。** 記録があれば見比べます。記録がなくても、名前とタグから探せます。
+**1. 残っているバケットを探す。** [手順 3](#3-消えたことを確かめる) の `list-buckets` とタグの検索で探します。`naming/local/apply.log` があれば見比べます。
+
+**2. 1 個ずつ消す。** 版と削除マーカーもすべて消し、元に戻せません。
 
 ```sh
-cat ../naming/local/buckets.jsonl
-left_buckets    # 手順 3 の関数
-aws resourcegroupstaggingapi get-resources --resource-type-filters s3 \
-  --tag-filters Key=Experiment,Values=terraform-s3-backend --query 'ResourceTagMappingList[].ResourceARN'
+python3 ../scripts/delete_bucket.py <消すバケット名>
 ```
 
-**2. 所有者とタグを確かめて、1 個ずつ消す。** 次の関数は、ログイン中のアカウントかバケットの所有者が `terraform.tfvars` の `account_id` と違うとき、または `Experiment` タグが違うときは、消さずに終わります。
-版と削除マーカーもすべて消し、元に戻せません。
+[`delete_bucket.py`](scripts/delete_bucket.py) は、ログイン中のアカウントとバケットの所有者が `terraform.tfvars` の `account_id` と同じで、`Experiment` タグがこの実験のものであるときだけ消します。
+途中で 1 つでも失敗すれば `中止:` と出して止まり、バケットは残ります。原因を直して、もう一度実行します。
 
-```sh
-ACCOUNT_ID="$(sed -n 's/^account_id *= *"\([0-9]*\)".*/\1/p' terraform.tfvars)"
-
-delete_lab_bucket() {
-  [ "$(aws sts get-caller-identity --query Account --output text)" = "$ACCOUNT_ID" ] || { echo "消していません: 検証用アカウントではない"; return 1; }
-  tag="$(aws s3api get-bucket-tagging --bucket "$1" --expected-bucket-owner "$ACCOUNT_ID" \
-    --query 'TagSet[?Key==`Experiment`].Value' --output text)" || { echo "消していません: 所有者かタグを確かめられない"; return 1; }
-  [ "$tag" = terraform-s3-backend ] || { echo "消していません: この実験のタグがない"; return 1; }
-
-  aws s3api list-object-versions --bucket "$1" --expected-bucket-owner "$ACCOUNT_ID" --output json |
-    jq -r '(.Versions // []) + (.DeleteMarkers // []) | .[] | [.Key, .VersionId] | @tsv' |
-    while IFS="$(printf '\t')" read -r key version; do
-      aws s3api delete-object --bucket "$1" --key "$key" --version-id "$version" --expected-bucket-owner "$ACCOUNT_ID"
-    done
-  aws s3api delete-bucket --bucket "$1" --expected-bucket-owner "$ACCOUNT_ID"
-}
-
-delete_lab_bucket <消すバケット名>
-```
-
-作成の途中で失敗すると、タグが付いていないことがあります（`NoSuchTagSet`）。
-そのときは、名前が `buckets.jsonl` の記録と合うか、`aws s3api list-buckets` の `CreationDate` が実験の時刻と合い、中身が空かを確かめます。
-自分が作ったと言い切れるときだけ、`aws s3api delete-bucket --bucket <名前> --expected-bucket-owner "$ACCOUNT_ID"` で消します。空でないバケットは、このコマンドでは消えません。
+作成の途中で失敗したバケットには、タグが付いていないことがあり、スクリプトでは消せません。
+その場合は、AWS のコンソールで作成日時と中身を見て、この実験で作った空のバケットだと確かめてから、コンソールで消します。
 
 **3. 鍵を探して、削除待ちにする。**
 

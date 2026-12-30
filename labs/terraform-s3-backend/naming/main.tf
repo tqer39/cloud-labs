@@ -19,15 +19,16 @@ data "aws_caller_identity" "current" {}
 data "aws_region" "current" {}
 
 locals {
-  full_name = "tfstate-naming-${data.aws_caller_identity.current.account_id}-${data.aws_region.current.region}-an"
+  full_name = "tfs3lab-naming-${data.aws_caller_identity.current.account_id}-${data.aws_region.current.region}-an"
 
   # README の問い 6 で比べる書き方。null は「書かない」と同じ
   cases = {
-    short-name   = { bucket = "tfstate-naming", bucket_prefix = null, bucket_namespace = "account-regional" }
+    short-name   = { bucket = "tfs3lab-naming", bucket_prefix = null, bucket_namespace = "account-regional" }
     no-namespace = { bucket = local.full_name, bucket_prefix = null, bucket_namespace = null }
-    prefix-15    = { bucket = null, bucket_prefix = "tfstate-naming-", bucket_namespace = "account-regional" }
-    prefix-6     = { bucket = null, bucket_prefix = "tflab-", bucket_namespace = "account-regional" }
-    full-name    = { bucket = local.full_name, bucket_prefix = null, bucket_namespace = "account-regional" }
+    prefix-15    = { bucket = null, bucket_prefix = "tfs3lab-naming-", bucket_namespace = "account-regional" }
+    # 6 文字を試す条件なので、tfs3lab- を付けられない
+    prefix-6  = { bucket = null, bucket_prefix = "tfs3l-", bucket_namespace = "account-regional" }
+    full-name = { bucket = local.full_name, bucket_prefix = null, bucket_namespace = "account-regional" }
   }
 
   case = local.cases[var.naming_case]

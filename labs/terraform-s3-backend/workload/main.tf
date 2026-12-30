@@ -28,8 +28,7 @@ resource "terraform_data" "secret" {
 
 resource "terraform_data" "hold" {
   provisioner "local-exec" {
-    # exec で、Terraform の子プロセスを sleep だけにする（PID で止められるように）
-    command = "exec sleep ${var.hold_seconds}"
+    command = "sleep ${var.hold_seconds}"
   }
 }
 

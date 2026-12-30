@@ -21,7 +21,7 @@ variable "expires_on" {
 variable "name_prefix" {
   description = "バケット名の先頭。後ろに -plain / -kms と、アカウント専用の名前空間の接尾辞が付く"
   type        = string
-  default     = "tfstate-lab"
+  default     = "tfs3lab"
 
   validation {
     # 63 文字の上限 - 接尾辞 31 文字（-<12 桁>-ap-northeast-1-an）- "-plain" 6 文字

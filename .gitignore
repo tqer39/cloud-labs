@@ -23,6 +23,9 @@ labs/**/local/
 .env
 .env.*
 
+# Python
+__pycache__/
+
 # ログ
 crash.log
 crash.*.log

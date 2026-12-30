@@ -15,4 +15,5 @@ for root in labs/terraform-s3-backend/{bootstrap,workload,naming}; do
   terraform -chdir="${root}" validate
   terraform -chdir="${root}" test
 done
+python3 -m unittest discover -s labs/terraform-s3-backend/scripts/tests
 '''
