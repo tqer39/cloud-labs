@@ -1,0 +1,2 @@
+# 問い 7 で、設定を 1 つずつ変えながら同じ state を書き直す
+key = "changes/terraform.tfstate"

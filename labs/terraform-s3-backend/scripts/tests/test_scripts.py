@@ -155,8 +155,13 @@ class DeleteBucketTest(ScriptTest):
         super().setUp()
         self.tfvars = self.root / "bootstrap/terraform.tfvars"
         self.tfvars.write_text(f'account_id = "{ACCOUNT}"\nexpires_on = "2027-01-31"\n')
-        self.state = self.root / "bootstrap/terraform.tfstate"
-        self.state.write_text("state")
+        # README が「消さずに残す」としている手元のファイル
+        self.records = [self.root / name for name in (
+            "bootstrap/terraform.tfstate", "bootstrap/terraform.tfstate.lost",
+            "bootstrap/terraform.tfstate.before-migrate", "naming/local/apply.log", "workload/local/key-arn.txt")]
+        for path in self.records:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(path.name)
 
     def delete(self, fail="", **responses):
         (self.root / "calls.jsonl").unlink(missing_ok=True)
@@ -164,11 +169,15 @@ class DeleteBucketTest(ScriptTest):
                   for key, value in {**self.RESPONSES, **responses}.items()}
         return self.run_script("delete_bucket.py", "lab-bucket", FAKE_FAIL=fail, FAKE_RESPONSES=json.dumps(merged))
 
+    def assert_records_kept(self):
+        for path in self.records:
+            self.assertEqual(path.read_text(), path.name)
+
     def assert_stopped(self, result, last):
         """0 以外で終わり、last より後の操作を呼んでいない。"""
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(self.calls()[-1][0], last)
-        self.assertEqual(self.state.read_text(), "state")
+        self.assert_records_kept()
 
     def test_deletes_every_version_then_the_bucket(self):
         result = self.delete()
@@ -184,7 +193,7 @@ class DeleteBucketTest(ScriptTest):
             ["delete-object", {"Key": "a b", "VersionId": "m1", **owner}],
             ["delete-bucket", owner],
         ])
-        self.assertEqual(self.state.read_text(), "state")
+        self.assert_records_kept()
 
     def test_deletes_an_empty_bucket(self):
         self.assertEqual(self.delete(**{"list-object-versions": ""}).returncode, 0)
