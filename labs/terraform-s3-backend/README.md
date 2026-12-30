@@ -468,7 +468,7 @@ terraform output -json bucket | jq -r '"bucket = \"\(.name)\""'
 
 `kms_key_id` の有無は問い 2 で比べたので、省きます。組み合わせも試しません。
 
-**1 回ごとに元へ戻し、戻ったことを確かめてから次へ進みます。** 途中でやめても、そのまま[片付け](#片付け)に進めます。
+**1 回ごとに元へ戻し、戻ったことを確かめてから次へ進みます。** 途中で止まったときは、[途中で止めたとき](#途中で止めたとき)を見ます。
 
 ### 先に予想する
 
@@ -480,14 +480,37 @@ terraform output -json bucket | jq -r '"bucket = \"\(.name)\""'
 
 ### 基準の state を作る
 
-問い 5 で `bootstrap/` の state をバケットへ移した場合は、手元に戻してから始めます。`workload/` で実行します。
+問い 5 で `bootstrap/` の state をバケットへ移した場合は、手元に戻してから始めます。
+
+問い 7 は、**新しく開いたターミナル 1 つだけ**で、最後まで進めます。書き込む state を取り違えないためです。
+[準備](#準備)のとおりにログイン先と変数を設定し、`workload/` に移ってから、次を実行します。
 
 ```sh
-terraform init -reconfigure \
-  -backend-config=cases/changes.s3.tfbackend \
-  -backend-config=local/kms.s3.tfbackend
-terraform apply
+unset TF_DATA_DIR TF_CLI_ARGS TF_CLI_ARGS_init TF_CLI_ARGS_plan TF_CLI_ARGS_apply
+export TF_WORKSPACE=default
+export ACCOUNT_ID="$(sed -n 's/^account_id *= *"\([0-9]*\)".*/\1/p' ../bootstrap/terraform.tfvars)"
+
+# 問い 7 の backend に切り替える。変える設定だけを引数で足す
+use_backend() {
+  terraform init -reconfigure \
+    -backend-config=cases/changes.s3.tfbackend \
+    -backend-config=local/kms.s3.tfbackend "$@"
+}
+
+# 実際に使う宛先と設定を照合する。引数は、encrypt と use_lockfile の期待する値
+check_backend() {
+  [ -z "${TF_DATA_DIR:-}" ] && [ "$(terraform workspace show)" = default ] &&
+    jq -e --arg bucket "$KMS_BUCKET" --arg account "$ACCOUNT_ID" --argjson encrypt "$1" --argjson lock "$2" '
+      .backend.type == "s3" and (.backend.config |
+        .bucket == $bucket and .key == "changes/terraform.tfstate" and .allowed_account_ids == [$account] and
+        (.encrypt // false) == $encrypt and .use_lockfile == $lock)' .terraform/terraform.tfstate > /dev/null ||
+    { echo '中止: backend が期待と違います' >&2; return 1; }
+}
+
+use_backend && check_backend false true && terraform apply    # 2 to add
 ```
+
+`中止:` と出たら、先へ進まず、このターミナルの設定を最初からやり直します。以降の書き込みは、すべて `check_backend` に続けて実行します。
 
 毎回使う観察のコマンドを、関数にしておきます。
 
@@ -512,6 +535,21 @@ show_object; show_versions; show_bucket
 
 `terraform apply -replace=terraform_data.hold` は、AWS の資源を変えずに、state だけを書き直すために使います。
 
+#### `yes` と答えてよい差分
+
+変えるときも戻すときも、plan が次の表の**変更だけ**のときに `yes` と答えます。件数だけでは判断しません。
+
+| 操作 | 変わってよい資源 | 変わってよい属性 |
+| --- | --- | --- |
+| 7-2 の `bootstrap` | `aws_s3_bucket_server_side_encryption_configuration.kms` | `sse_algorithm`、`kms_master_key_id`、`bucket_key_enabled` |
+| 7-3 の `bootstrap` | 同上 | `bucket_key_enabled` だけ |
+| 7-4 の `bootstrap` | `aws_s3_bucket_versioning.state["kms"]` | `status` だけ |
+| state の書き直し | `terraform_data.hold` の置換 | — |
+
+- `bootstrap` の資源は、どれも `update in-place` のはずです。`rule` は、中の 1 つを変えるだけでもブロックごと `-` と `+` で表示されることがあるので、値を見比べます。
+- 作成、削除、置換、表にない資源や属性の変更が 1 つでもあれば、`no` と答えて止め、原因を確かめます。
+- `No changes` なら、もうその設定になっています。apply は要りません。
+
 | 基準 | 記録 |
 | --- | --- |
 | SSE、鍵、Bucket Key | |
@@ -522,21 +560,24 @@ show_object; show_versions; show_bucket
 
 ```sh
 # 変える
-terraform init -reconfigure \
-  -backend-config=cases/changes.s3.tfbackend \
-  -backend-config=local/kms.s3.tfbackend \
-  -backend-config=encrypt=true
+use_backend -backend-config=encrypt=true && check_backend true true
 show_object
 
-terraform apply    # 差分なし
+check_backend true true && terraform apply    # 差分なし
 show_object
 
-terraform apply -replace=terraform_data.hold
+check_backend true true && terraform apply -replace=terraform_data.hold
 show_object
 ```
 
 - **見る画面**: `01`
-- **戻し方**: [基準](#基準の-state-を作る)の `init` をもう一度実行し、`terraform apply -replace=terraform_data.hold` の後、`show_object` が基準と同じか確かめます（`Version` は変わります）。
+- **戻し方**: 次を実行し、`show_object` が基準と同じか確かめます（`Version` は変わります）。
+
+```sh
+# 基準に戻す
+use_backend && check_backend false true && terraform apply -replace=terraform_data.hold
+show_object
+```
 
 | | 記録 |
 | --- | --- |
@@ -546,17 +587,25 @@ show_object
 ### 7-2. バケットの既定の暗号化
 
 ```sh
-# 変える。plan が「0 to add, 1 to change, 0 to destroy」のときだけ yes と答える
+# 変える。yes と答える前に「yes と答えてよい差分」の表と見比べる
 terraform -chdir=../bootstrap apply -var kms_bucket_sse_algorithm=AES256
 show_bucket
 show_object
 
-terraform apply -replace=terraform_data.hold
+check_backend false true && terraform apply -replace=terraform_data.hold
 show_object
 ```
 
 - **見る画面**: `02` の 2 枚
-- **戻し方**: `-var` を付けずに `terraform -chdir=../bootstrap apply` を実行すると、既定値に戻ります。続けて `terraform apply -replace=terraform_data.hold` を実行し、`show_bucket` と `show_object` が基準と同じか確かめます。
+- **戻し方**: `-var` を付けずに apply すると、既定値に戻ります。[同じ表](#yes-と答えてよい差分)の変更だけか確かめて `yes` と答え、`show_bucket` と `show_object` が基準と同じか見ます。
+
+```sh
+# 基準に戻す
+terraform -chdir=../bootstrap apply
+check_backend false true && terraform apply -replace=terraform_data.hold
+show_bucket
+show_object
+```
 
 | | 記録 |
 | --- | --- |
@@ -573,17 +622,17 @@ aws s3api head-object --bucket "$KMS_BUCKET" --key "$STATE" --version-id <版の
 ### 7-3. Bucket Key
 
 ```sh
-# 変える。plan が「0 to add, 1 to change, 0 to destroy」のときだけ yes と答える
+# 変える。yes と答える前に「yes と答えてよい差分」の表と見比べる
 terraform -chdir=../bootstrap apply -var kms_bucket_key_enabled=false
 show_bucket
 show_object
 
-terraform apply -replace=terraform_data.hold
+check_backend false true && terraform apply -replace=terraform_data.hold
 show_object
 ```
 
 - **見る画面**: `03` の 2 枚
-- **戻し方**: 7-2 と同じです。
+- **戻し方**: 7-2 と同じコマンドです。表は 7-3 の行を見ます。
 
 | | 記録 |
 | --- | --- |
@@ -595,18 +644,18 @@ show_object
 ```sh
 show_versions
 
-# 変える。plan が「0 to add, 1 to change, 0 to destroy」のときだけ yes と答える
+# 変える。yes と答える前に「yes と答えてよい差分」の表と見比べる
 terraform -chdir=../bootstrap apply -var kms_bucket_versioning=Suspended
 show_bucket
 
-terraform apply -replace=terraform_data.hold
+check_backend false true && terraform apply -replace=terraform_data.hold
 show_versions
-terraform apply -replace=terraform_data.hold
+check_backend false true && terraform apply -replace=terraform_data.hold
 show_versions
 ```
 
 - **見る画面**: `04` の 2 枚
-- **戻し方**: 7-2 と同じです。戻して書き直した後に `show_versions` をもう一度見て、停止中に書いた版がどうなったかを記録します。
+- **戻し方**: 7-2 と同じコマンドです。表は 7-4 の行を見ます。戻して書き直した後に `show_versions` をもう一度見て、停止中に書いた版がどうなったかを記録します。
 
 | | 記録 |
 | --- | --- |
@@ -619,31 +668,49 @@ show_versions
 > [!CAUTION]
 > ロックを外した同時実行は、state を壊すことがあります。中身がダミーの、この state だけで試します。
 
-ターミナルを 2 つ使います。B でも `workload/` に移り、`AWS_PROFILE` などと `KMS_BUCKET` を設定し、上の関数を貼り付けます。
+問い 4 と違い、ターミナルは増やしません。A を裏で動かし、**同じターミナル**で B を動かします。A と B の宛先と設定が、必ず同じになります。
 
 ```sh
-# A: 変える
-terraform init -reconfigure \
-  -backend-config=cases/changes.s3.tfbackend \
-  -backend-config=local/kms.s3.tfbackend \
-  -backend-config=use_lockfile=false
-terraform state pull | jq '{serial, hold: (.resources[] | select(.name == "hold") | .instances[0].attributes.id)}'
+show_hold() {
+  terraform state pull | jq -c '{serial, hold: (.resources[] | select(.name == "hold") | .instances[0].attributes.id)}'
+}
 
-# A: 3 分かかる apply
-terraform apply -auto-approve -var hold_seconds=180 -replace=terraform_data.hold
+# 変える
+use_backend -backend-config=use_lockfile=false && check_backend false false
+show_hold
+
+# A: 3 分かかる apply を裏で動かす
+check_backend false false &&
+  terraform apply -auto-approve -input=false -no-color -var hold_seconds=180 \
+    -replace=terraform_data.hold > local/apply-a.log 2>&1 &
+A_PID=$!
 ```
 
 ```sh
-# B: A が sleep している間に。画面 05 も、この間に撮る
-aws s3 ls "s3://$KMS_BUCKET/changes/"
-terraform apply -auto-approve -replace=terraform_data.hold
-terraform state pull | jq '{serial, hold: (.resources[] | select(.name == "hold") | .instances[0].attributes.id)}'
+tail local/apply-a.log    # Provisioning with 'local-exec' が出るまで、くり返し見る
 ```
 
-A が終わったら、B で `state pull` の行をもう一度実行し、A と B の画面に出た `Creation complete` の `id` と見比べます。
+出てから、3 分以内に次へ進みます。
+
+```sh
+aws s3 ls "s3://$KMS_BUCKET/changes/"    # 画面 05 も、ここで撮る
+
+# B: A が sleep している間に
+check_backend false false && terraform apply -auto-approve -replace=terraform_data.hold
+show_hold
+```
+
+```sh
+# A が終わるのを待つ
+wait "$A_PID"; echo "A の終了コード: $?"
+tail local/apply-a.log
+show_hold
+```
+
+A と B の表示に出た `Creation complete` の `id` を、`show_hold` の結果と見比べます。
 
 - **見る画面**: `05`（A が `sleep` している間に撮る）
-- **戻し方**: A も B も終わったことを確かめ、[基準](#基準の-state-を作る)の `init` をもう一度実行します。`jq .backend.config.use_lockfile .terraform/terraform.tfstate` が `true` なら、戻っています。
+- **戻し方**: `wait` で A が終わったことを確かめてから、7-1 の「基準に戻す」を実行します。`check_backend false true` が通れば、同じ state でロックが有効に戻っています。
 
 | | 記録 |
 | --- | --- |
@@ -653,11 +720,24 @@ A が終わったら、B で `state pull` の行をもう一度実行し、A と
 ### 終わったら
 
 ```sh
-terraform -chdir=../bootstrap plan    # No changes。差分があれば、-var なしで apply して戻す
+check_backend false true && echo OK
+terraform -chdir=../bootstrap plan    # No changes
 show_bucket
 ```
 
+plan に差分があれば、[表](#yes-と答えてよい差分)のどの回の戻し忘れかを確かめ、その回の戻し方を実行します。表にない差分なら、apply せずに原因を確かめます。
+`bootstrap` の plan では、backend の `encrypt` とロックの戻し忘れは分かりません。それは `check_backend` で見ます。
+
 画面 `06` を撮ります。
+
+### 途中で止めたとき
+
+先に、動いている書き込みが終わるのを待ちます。7-5 の A は、`wait "$A_PID"` で待ちます。
+ターミナルを閉じてしまったら、`pgrep -fl 'terraform apply'` にこの実験の apply が出なくなるまで待ちます。
+ロックが残っていたら、[問い 4-4](#4-4-ロックを外す)で決めた方法で外します。
+
+- **続ける場合**: 新しいターミナルで[基準の設定](#基準の-state-を作る)をやり直します。次に 7-1 の「基準に戻す」を実行して暗号化とロックを確かめ、[終わったら](#終わったら)の plan で `bootstrap/` の戻し忘れを見ます。
+- **やめる場合**: 設定を戻さずに、[片付け](#片付け)へ進めます。
 
 ### 撮る画面
 
@@ -666,6 +746,11 @@ show_bucket
 - **保存先は、非公開のリポジトリだけ**です。アカウント ID、バケット名、鍵の ARN、ユーザー名が写るので、この公開リポジトリには入れません。
 - **撮らない画面**: state の中身（オブジェクトの「開く」「ダウンロード」）、IAM の認証情報、SSO のログイン画面、`terraform output` や `state pull` の結果。
 - 手順はコンソールで**見るだけ**です。設定は、コンソールから変えません。
+- 撮り始める前に、保存先のフォルダを作り、画面の撮影の保存先をそこに変えます。
+
+```sh
+mkdir -p "<非公開のリポジトリ>/terraform-s3-backend/screenshots/$(date +%F)"
+```
 
 | ファイル名 | 撮るとき | 画面 | 見る欄 |
 | --- | --- | --- | --- |
@@ -731,7 +816,8 @@ done
 terraform destroy
 ```
 
-問い 7 の設定を戻し忘れていても、`-var` なしのまま消せます。
+問い 7 の設定を戻していなくても、`-var` なしのまま消せます。バージョニングを停止したままでも、有効に戻す必要はありません
+（固定している AWS provider 6.75.0 のコードで確かめたもので、実際の AWS では未確認です）。
 `force_destroy = true` なので、残っている版、削除マーカー、ロックファイルもバケットごと消えます。元に戻せません。
 KMS キーはすぐには消えず、7 日間の削除待ちになります。
 

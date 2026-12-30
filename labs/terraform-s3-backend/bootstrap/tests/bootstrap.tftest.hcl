@@ -83,6 +83,20 @@ run "kms_bucket_settings_can_be_changed" {
   }
 }
 
+run "bucket_key_can_be_disabled_alone" {
+  variables {
+    kms_bucket_key_enabled = false
+  }
+
+  assert {
+    condition = alltrue([
+      for r in aws_s3_bucket_server_side_encryption_configuration.kms.rule :
+      !r.bucket_key_enabled && alltrue([for d in r.apply_server_side_encryption_by_default : d.sse_algorithm == "aws:kms" && d.kms_master_key_id == aws_kms_key.state.arn])
+    ])
+    error_message = "Bucket Key だけが無効になっていない"
+  }
+}
+
 run "rejects_bad_account_id" {
   command = plan
   variables {
